@@ -79,6 +79,27 @@ def _new_blank(prs: Presentation):
     return slide
 
 
+def _strip_shadow(sh):
+    try:
+        sh.shadow.inherit = False
+        A_NS = "{http://schemas.openxmlformats.org/drawingml/2006/main}"
+        P_NS = "{http://schemas.openxmlformats.org/presentationml/2006/main}"
+        spPr = sh._element.spPr
+        from pptx.oxml import parse_xml
+        for tag in ("effectLst", "effectDag"):
+            for el in spPr.findall(f"{A_NS}{tag}"):
+                spPr.remove(el)
+        spPr.append(parse_xml('<a:effectLst xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"/>'))
+        # LibreOffice/PowerPoint also read p:style/a:effectRef idx="2"! Zero it out.
+        style_el = sh._element.find(f"{P_NS}style")
+        if style_el is not None:
+            eff_ref = style_el.find(f"{A_NS}effectRef")
+            if eff_ref is not None:
+                eff_ref.set("idx", "0")
+    except Exception:
+        pass
+
+
 def _rect(slide, x, y, w, h, fill=WHITE, line=None, line_pt=0.75, rounded=False):
     shape_type = MSO_SHAPE.ROUNDED_RECTANGLE if rounded else MSO_SHAPE.RECTANGLE
     sh = slide.shapes.add_shape(shape_type, Inches(x), Inches(y), Inches(w), Inches(h))
@@ -97,17 +118,8 @@ def _rect(slide, x, y, w, h, fill=WHITE, line=None, line_pt=0.75, rounded=False)
     else:
         sh.line.color.rgb = line
         sh.line.width = Pt(line_pt)
-    # Disable PowerPoint default theme drop shadow for crisp flat cards
-    try:
-        sh.shadow.inherit = False
-        spPr = sh._element.spPr
-        from pptx.oxml import parse_xml
-        for tag in ("effectLst", "effectDag"):
-            for el in spPr.findall(f"{{http://schemas.openxmlformats.org/drawingml/2006/main}}{tag}"):
-                spPr.remove(el)
-        spPr.append(parse_xml('<a:effectLst xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"/>'))
-    except Exception:
-        pass
+    # Completely disable PowerPoint & LibreOffice default theme drop shadows
+    _strip_shadow(sh)
     return sh
 
 
@@ -526,7 +538,7 @@ def build_mlpr_pptx(
 
         _text(sd, 0.68, 2.86, 7.6, 0.28, f"ร้อยละความถูกต้องรายวัน ({sel_label})", size=10.5, bold=True, color=NAVY)
         bar_buf = _make_daily_bar_chart(info["daily"], tgt)
-        sd.shapes.add_picture(bar_buf, Inches(0.58), Inches(3.15), width=Inches(7.85))
+        sd.shapes.add_picture(bar_buf, Inches(0.62), Inches(3.12), width=Inches(7.80), height=Inches(2.45))
 
         # Min/Max strip with exact dates!
         _rect(sd, 0.65, 5.80, 7.75, 0.82, fill=WHITE, line=LINE_GRAY, line_pt=0.7, rounded=True)
@@ -675,76 +687,216 @@ def build_mlpr_pptx(
                 _text(sd_t, dx + 2.40, ly, 0.95, 0.26, m["nick"], size=9, color=NAVY)
                 _text(sd_t, dx + 3.32, ly, 0.56, 0.26, f"{pct:.0f}%", size=9, bold=True, color=MUTED, align=PP_ALIGN.RIGHT)
 
-    # ── SECTION 03: Temp Team
-    temp_sel = data["temp_by_month"].get(selected_ym, [])
-    _add_divider(prs, "03", "ทีม Temp", f"สรุปผลงานรายเดือน แบ่งตามจำนวนวันทำงาน • {sel_label}")
+    # ── Helper: Temp Weighted Score (% รวม = 10% วันทำงาน + 25% Approve + 65% QC)
+    def _enrich_temp(items: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+        out = []
+        for x in items:
+            wd = float(x.get("work_days", 0) or 0)
+            avg_d = float(x.get("approve_per_day", 0) or 0)
+            qc_e = float(x.get("qc_err", 0) or 0)
+            s_days = (wd / 30.0) * 10.0
+            s_app = (avg_d / 4000.0) * 25.0
+            s_qc = max(0.0, 65.0 - (qc_e / wd) * 16.71) if wd > 0 else 0.0
+            s_tot = s_days + s_app + s_qc
+            nx = dict(x)
+            nx["score_days"] = s_days
+            nx["score_approve"] = s_app
+            nx["score_qc"] = s_qc
+            nx["score_total"] = s_tot
+            out.append(nx)
+        return out
+
+    def _person_key(it: Dict[str, Any]) -> str:
+        return str(it.get("user_code") or it.get("full_name") or it.get("nick") or "").strip().lower()
+
+    def _rank_map(items: List[Dict[str, Any]], key_fn) -> Dict[str, int]:
+        ordered = sorted(items, key=key_fn, reverse=True)
+        return {_person_key(it): idx + 1 for idx, it in enumerate(ordered)}
+
+    temp_sel = _enrich_temp(data["temp_by_month"].get(selected_ym, []))
+    temp_prev = _enrich_temp(data["temp_by_month"].get(prev_ym, [])) if prev_ym else []
+    perm_prev = [p for p in data["perm_by_month"].get(prev_ym, []) if p["team"] in PERM_TEAMS] if prev_ym else []
+
+    # ── SECTION 03: Temp Team (10 columns matching MLPR_Sample_Presentation.pptx)
+    _add_divider(prs, "03", "ทีม Temp", f"สรุปผลงานรายเดือน แบ่งตามจำนวนวันทำงาน และคะแนนรวม • {sel_label}")
     tiers = [
         ("กลุ่ม 20–31 วันทำงาน (ทีม Temp)", lambda x: x["work_days"] >= 20),
         ("กลุ่ม 10–19 วันทำงาน (ทีม Temp)", lambda x: 10 <= x["work_days"] <= 19),
         ("กลุ่ม 1–9 วันทำงาน (ทีม Temp)", lambda x: x["work_days"] < 10),
     ]
     for tier_title, pred in tiers:
-        t_list = sorted([x for x in temp_sel if pred(x)], key=lambda x: x["approve_per_day"], reverse=True)
+        t_list = sorted([x for x in temp_sel if pred(x)], key=lambda x: x["score_total"], reverse=True)
         st_tmp = _new_blank(prs)
-        _header(st_tmp, tier_title, f"เป้าหมาย Approve 4,000 รายการ/วัน • {sel_label}", badge="TEAM TEMP")
+        _header(st_tmp, tier_title, f"เป้าหมาย Approve 4,000 รายการ/วัน  •  ประจำเดือน {sel_label}", badge="TEAM TEMP")
+        # Crisp flat card wrapper matching sample
+        _rect(st_tmp, 0.42, 1.15, 12.49, 5.62, fill=ICE_TEAL, line=ICE_TEAL_HDR, line_pt=1.0, rounded=True)
         if t_list:
             rows_show = t_list[:14]
             t_rows = [
-                [f"#{i+1}", f"{x['full_name']} ({x['nick']})" if x['nick'] else x['full_name'], x["user_code"],
-                 f"{x['work_days']:,.0f}", f"{x['total_approve']:,.0f}", f"{x['approve_per_day']:,.0f}", f"{x['qc_err']:,.0f}"]
+                [
+                    f"#{i+1}",
+                    f"{x['full_name']} ({x['user_code']})" if x.get("user_code") else x["full_name"],
+                    f"{x['work_days']:,.0f}",
+                    f"{x['total_approve']:,.0f}",
+                    f"{x['approve_per_day']:,.0f}",
+                    f"{x['qc_err']:,.0f}",
+                    f"{x['score_days']:.2f}",
+                    f"{x['score_approve']:.2f}",
+                    f"{x['score_qc']:.2f}",
+                    f"{x['score_total']:.2f}%",
+                ]
                 for i, x in enumerate(rows_show)
             ]
-            _add_table(st_tmp, 0.45, 1.25, 12.43, min(5.45, 0.46 + 0.34 * len(rows_show)),
-                       ["#", "ชื่อ - สกุล (ชื่อเล่น)", "UserCode", "วันทำงาน", "รวมอนุมัติ", "เฉลี่ย/วัน", "QC ผิด"],
-                       t_rows, [0.55, 3.2, 2.0, 1.0, 1.4, 1.3, 0.9], font_size=8.8, hdr_fill=ICE_TEAL_HDR)
+            _add_table(
+                st_tmp, 0.62, 1.38, 12.09, min(5.12, 0.50 + 0.34 * len(rows_show)),
+                ["อันดับ", "ชื่อ - สกุล (User)", "วันทำงาน", "Approve รวม", "เฉลี่ย/วัน", "QC ผิด", "คะแนนวันทำงาน", "คะแนน Approve", "คะแนน QC", "คะแนนรวม"],
+                t_rows, [0.72, 3.15, 0.90, 1.18, 0.96, 0.80, 1.12, 1.12, 1.02, 1.12],
+                font_size=8.6, hdr_fill=ICE_TEAL_HDR,
+            )
+            # Highlight score_total column bold teal
+            tbl = st_tmp.shapes[-1].table
+            for ri in range(1, len(rows_show) + 1):
+                cell_t = tbl.cell(ri, 9)
+                for p_el in cell_t.text_frame.paragraphs:
+                    for r_el in p_el.runs:
+                        r_el.font.bold = True
+                        r_el.font.color.rgb = TEAL_DARK
+                cell_q = tbl.cell(ri, 5)
+                for p_el in cell_q.text_frame.paragraphs:
+                    for r_el in p_el.runs:
+                        r_el.font.color.rgb = CORAL
         else:
             _text(st_tmp, 1.0, 3.2, 11.3, 0.8, "ไม่มีข้อมูลพนักงาน Temp ในกลุ่มนี้", size=14, color=MUTED, align=PP_ALIGN.CENTER)
 
-    # ── SECTION 04: Top Performance & QC
-    _add_divider(prs, "04", "Top Performance & QC", f"จัดอันดับผลงานดีเด่นและยอดผิด QC • {sel_label}")
+    # ── SECTION 04: Top Performance & QC (with MoM Rank Change pills!)
+    _add_divider(prs, "04", "Top Performance & QC", f"จัดอันดับผลงานดีเด่นและยอดผิด QC เทียบเดือนก่อนหน้า • {sel_label}")
 
-    def _add_rank_slide(title_s: str, subtitle_s: str, items: List[Dict[str, Any]], val_fn, sub_fn, is_err=False):
+    def _add_rank_slide(
+        title_s: str,
+        subtitle_s: str,
+        cur_items: List[Dict[str, Any]],
+        prev_items: List[Dict[str, Any]],
+        sort_fn,
+        val_fn,
+        sub_fn,
+        is_err: bool = False,
+    ):
         sr = _new_blank(prs)
         _header(sr, title_s, subtitle_s, badge="TOP RANKING")
-        top_items = items[:10]
+        ordered = sorted(cur_items, key=sort_fn, reverse=True)
+        prev_ranks = _rank_map(prev_items, sort_fn) if prev_items else {}
+        top_items = ordered[:10]
         if not top_items:
             _text(sr, 1.0, 3.2, 11.3, 0.8, "ไม่มีข้อมูลสำหรับจัดอันดับในเดือนนี้", size=14, color=MUTED, align=PP_ALIGN.CENTER)
             return
-        row_h = 0.46 if len(top_items) > 6 else 0.72
+        row_h = 0.46 if len(top_items) > 6 else 0.70
         for i, it in enumerate(top_items):
-            ry = 1.22 + i * (row_h + 0.09)
+            cur_rank = i + 1
+            ry = 1.20 + i * (row_h + 0.09)
             bg = ICE_CORAL if (is_err and i < 3) else (ICE_TEAL if i < 3 else ICE_BLUE)
+            b_edge = RGBColor(0xF5, 0xC2, 0xBC) if (is_err and i < 3) else (ICE_TEAL_HDR if i < 3 else ICE_BLUE_HDR)
             badge_c = CORAL if (is_err and i < 3) else (TEAL_DARK if i < 3 else SKY)
-            _rect(sr, 0.55, ry, 12.23, row_h, fill=bg, line=LINE_GRAY, line_pt=0.6, rounded=True)
-            _rect(sr, 0.72, ry + (row_h - 0.34) / 2, 0.72, 0.34, fill=badge_c, rounded=True)
-            _text(sr, 0.72, ry, 0.72, row_h, f"#{i+1}", size=10.5, bold=True, color=WHITE, align=PP_ALIGN.CENTER)
-            disp_name = f"{it['full_name']} ({it['nick']})" if it.get("nick") else it["full_name"]
-            _text(sr, 1.65, ry, 6.2, row_h, disp_name, size=11, bold=True, color=NAVY)
-            _text(sr, 7.9, ry, 2.8, row_h, val_fn(it), size=11, bold=True, color=CORAL if is_err else NAVY, align=PP_ALIGN.RIGHT)
-            _text(sr, 10.85, ry, 1.75, row_h, sub_fn(it), size=9.5, color=MUTED, align=PP_ALIGN.RIGHT)
 
+            _rect(sr, 0.50, ry, 12.33, row_h, fill=bg, line=b_edge, line_pt=0.8, rounded=True)
+            # Left pill rank badge
+            pill_h = min(0.32, row_h - 0.12)
+            pill = sr.shapes.add_shape(MSO_SHAPE.ROUNDED_RECTANGLE, Inches(0.68), Inches(ry + (row_h - pill_h) / 2), Inches(0.68), Inches(pill_h))
+            pill.fill.solid(); pill.fill.fore_color.rgb = badge_c; pill.line.fill.background()
+            try: pill.adjustments[0] = 0.5
+            except Exception: pass
+            _strip_shadow(pill)
+            _text(sr, 0.68, ry, 0.68, row_h, f"#{cur_rank}", size=10, bold=True, color=WHITE, align=PP_ALIGN.CENTER)
+
+            disp_name = f"{it['full_name']} ({it['nick']})" if it.get("nick") else it["full_name"]
+            _text(sr, 1.56, ry, 5.45, row_h, disp_name, size=10.5, bold=True, color=NAVY)
+            _text(sr, 7.05, ry, 2.75, row_h, val_fn(it), size=10.5, bold=True, color=CORAL if is_err else NAVY, align=PP_ALIGN.RIGHT)
+            _text(sr, 9.88, ry, 1.48, row_h, sub_fn(it), size=9, color=MUTED, align=PP_ALIGN.RIGHT)
+
+            # Right-side MoM Rank Change pill (เทียบเดือนก่อนหน้า)
+            pk = _person_key(it)
+            if not prev_ranks:
+                d_txt, d_bg, d_fg = "—", RGBColor(0xE2, 0xE8, 0xF0), MUTED
+            elif pk not in prev_ranks:
+                d_txt, d_bg, d_fg = "NEW", ICE_BLUE_HDR, SKY
+            else:
+                delta = prev_ranks[pk] - cur_rank
+                if delta > 0:
+                    d_txt, d_bg, d_fg = f"▲ {delta}", ICE_TEAL_HDR, TEAL_DARK
+                elif delta < 0:
+                    d_txt, d_bg, d_fg = f"▼ {abs(delta)}", ICE_CORAL, CORAL
+                else:
+                    d_txt, d_bg, d_fg = "—", RGBColor(0xE2, 0xE8, 0xF0), MUTED
+            dp = sr.shapes.add_shape(MSO_SHAPE.ROUNDED_RECTANGLE, Inches(11.50), Inches(ry + (row_h - pill_h) / 2), Inches(1.12), Inches(pill_h))
+            dp.fill.solid(); dp.fill.fore_color.rgb = d_bg; dp.line.fill.background()
+            try: dp.adjustments[0] = 0.5
+            except Exception: pass
+            _strip_shadow(dp)
+            _text(sr, 11.50, ry, 1.12, row_h, d_txt, size=9.2, bold=True, color=d_fg, align=PP_ALIGN.CENTER)
+
+    prev_lbl_txt = f"เทียบกับ {ym_to_thai_label(prev_ym, short=True)}" if prev_ym else "ไม่มีข้อมูลเดือนก่อนหน้า"
     _add_rank_slide(
-        "Top Performance (ทีม Temp)", f"จัดอันดับตามยอดอนุมัติเฉลี่ย/วัน • {sel_label}",
-        sorted(temp_sel, key=lambda x: x["approve_per_day"], reverse=True),
-        lambda x: f"{x['approve_per_day']:,.0f} /วัน",
+        "Top Performance (ทีม Temp)",
+        f"จัดอันดับตามคะแนนรวม % (10% วัน + 25% Approve + 65% QC)  •  {prev_lbl_txt}",
+        temp_sel, temp_prev,
+        lambda x: x["score_total"],
+        lambda x: f"{x['score_total']:.2f}%  •  {x['approve_per_day']:,.0f}/วัน",
         lambda x: f"{x['work_days']:,.0f} วัน",
     )
     _add_rank_slide(
-        "Top ยอดผิด QC (ทีม Temp)", f"จัดอันดับตามจำนวนยอดผิด QC สูงสุด • {sel_label}",
-        sorted(temp_sel, key=lambda x: x["qc_err"], reverse=True),
+        "Top ยอดผิด QC (ทีม Temp)",
+        f"จัดอันดับตามจำนวนยอดผิด QC สูงสุด  •  {prev_lbl_txt}",
+        temp_sel, temp_prev,
+        lambda x: x["qc_err"],
         lambda x: f"{x['qc_err']:,.0f} รายการ",
         lambda x: f"{x['work_days']:,.0f} วัน",
         is_err=True,
     )
+
+    # Slide 55 equivalent: Top 10 Overview Table (รวมทีมหลัก 1–5)
+    s_ov10 = _new_blank(prs)
+    _header(s_ov10, "สรุปผลงานทีมหลัก 1–5 (Top 10)", f"เรียงตาม Product/Day  •  ประจำเดือน {sel_label}", badge="TEAM OVERVIEW")
+    _rect(s_ov10, 0.42, 1.15, 12.49, 5.62, fill=ICE_BLUE, line=ICE_BLUE_HDR, line_pt=1.0, rounded=True)
+    ov_rows = []
+    for idx_o, m in enumerate(sorted(active_perm, key=lambda x: x["prod_day"], reverse=True)[:10], start=1):
+        ov_rows.append([
+            f"#{idx_o}",
+            f"{m['full_name']} ({m['nick']})",
+            m["team"],
+            f"{m['total']:,.0f}",
+            f"{m['work_days']:,.0f}",
+            f"{m['prod_day']:,.1f}",
+            f"{m['qc_err']:,.0f}",
+            f"{m['qc_allow']:,.0f}",
+        ])
+    if ov_rows:
+        _add_table(
+            s_ov10, 0.65, 1.40, 12.03, min(5.05, 0.50 + 0.44 * len(ov_rows)),
+            ["อันดับ", "ชื่อ - สกุล (ชื่อเล่น)", "ทีม", "ยอดงานรวม", "วันทำงาน", "Prod/Day", "QC ผิด", "อนุโลม"],
+            ov_rows, [0.85, 3.60, 1.15, 1.45, 1.10, 1.40, 1.24, 1.24],
+            font_size=9.5, hdr_fill=ICE_BLUE_HDR,
+        )
+        tbl_ov = s_ov10.shapes[-1].table
+        for ri in range(1, len(ov_rows) + 1):
+            for p_el in tbl_ov.cell(ri, 5).text_frame.paragraphs:
+                for r_el in p_el.runs:
+                    r_el.font.bold = True; r_el.font.color.rgb = TEAL_DARK
+            for p_el in tbl_ov.cell(ri, 6).text_frame.paragraphs:
+                for r_el in p_el.runs:
+                    r_el.font.color.rgb = CORAL
+
     _add_rank_slide(
-        "Top Performance (ทีมหลัก 1–5)", f"จัดอันดับตาม Product/Day • {sel_label}",
-        sorted(active_perm, key=lambda x: x["prod_day"], reverse=True),
+        "Top Performance (ทีมหลัก 1–5)",
+        f"จัดอันดับตาม Product/Day  •  {prev_lbl_txt}",
+        active_perm, perm_prev,
+        lambda x: x["prod_day"],
         lambda x: f"{x['prod_day']:,.1f} /วัน",
         lambda x: f"{x['team']} • {x['work_days']:,.0f} วัน",
     )
     _add_rank_slide(
-        "Top ยอดผิด QC (ทีมหลัก 1–5)", f"จัดอันดับตามจำนวนยอดผิด QC สูงสุด • {sel_label}",
-        sorted(active_perm, key=lambda x: x["qc_err"], reverse=True),
+        "Top ยอดผิด QC (ทีมหลัก 1–5)",
+        f"จัดอันดับตามจำนวนยอดผิด QC สูงสุด  •  {prev_lbl_txt}",
+        active_perm, perm_prev,
+        lambda x: x["qc_err"],
         lambda x: f"{x['qc_err']:,.0f} รายการ",
         lambda x: f"{x['team']} • อนุโลม {x['qc_allow']:,.0f}",
         is_err=True,
@@ -778,8 +930,7 @@ def build_mlpr_pptx(
         # Colored circle bullet + title
         dot = s_cost.shapes.add_shape(MSO_SHAPE.OVAL, Inches(3.55), Inches(cy + 0.06), Inches(0.18), Inches(0.18))
         dot.fill.solid(); dot.fill.fore_color.rgb = dot_rgb; dot.line.fill.background()
-        try: dot.shadow.inherit = False
-        except Exception: pass
+        _strip_shadow(dot)
         _text(s_cost, 3.80, cy, 5.4, 0.30, title_c, size=11, bold=True, color=NAVY)
         # Right-side inline legends
         _rect(s_cost, 9.20, cy + 0.10, 0.22, 0.10, fill=bar_rgb, rounded=True)
