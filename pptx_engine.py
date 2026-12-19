@@ -1,6 +1,7 @@
 """PowerPoint generator for MLPR Monthly Report (matches MLPR_Sample_Presentation.pptx style)."""
 from __future__ import annotations
 
+import calendar
 import io
 from typing import Any, Dict, List, Optional, Tuple
 
@@ -143,21 +144,60 @@ def _text(slide, x, y, w, h, txt: str, size=12, bold=False, color=NAVY, align=PP
     return tb
 
 
+def _make_v2_ribbon_bg() -> io.BytesIO:
+    """Right-side diagonal pastel ribbons matching Audit_Present_Soft_Corporate_V2_Prompt(2).pptx."""
+    from matplotlib.patches import Polygon, FancyBboxPatch
+    fig, ax = plt.subplots(figsize=(6.4, 6.4))
+    ax.set_xlim(0, 10)
+    ax.set_ylim(0, 10)
+    ax.axis("off")
+    # Soft ice-blue rounded backdrop starting at x=1.0
+    ax.add_patch(FancyBboxPatch((0.9, 0.2), 8.9, 9.6, boxstyle="round,pad=0.0,rounding_size=0.35",
+                                facecolor="#F2F8FE", edgecolor="none", zorder=0))
+    # 3 sweeping diagonal translucent pastel ribbons (bottom-left -> top-right)
+    r1 = Polygon([[0.0, 1.0], [0.0, 4.4], [5.8, 10.0], [8.5, 10.0]], closed=True, facecolor="#DCEFFB", edgecolor="none", zorder=1)
+    r2 = Polygon([[0.2, 0.0], [2.8, 0.0], [9.8, 7.2], [9.8, 9.8], [9.0, 9.8]], closed=True, facecolor="#D2F4EA", edgecolor="none", zorder=2)
+    r3 = Polygon([[2.9, 0.0], [5.9, 0.0], [9.8, 4.0], [9.8, 7.6]], closed=True, facecolor="#A8D8F7", alpha=0.68, edgecolor="none", zorder=3)
+    for r in (r1, r2, r3):
+        ax.add_patch(r)
+    return _img_buf(fig, dpi=220)
+
+
+def _add_slash_mark(slide, x, y, w=0.22, h=0.40, c1=None, c2=None, gap=0.08):
+    """Draw the signature slanted double // logo mark from Audit V2."""
+    c1 = c1 or RGBColor(0x5B, 0xAE, 0xE8)
+    c2 = c2 or RGBColor(0x22, 0xB8, 0xA8)
+    for idx, col in enumerate((c1, c2)):
+        sh = slide.shapes.add_shape(MSO_SHAPE.PARALLELOGRAM, Inches(x + idx * (w + gap)), Inches(y), Inches(w), Inches(h))
+        sh.fill.solid()
+        sh.fill.fore_color.rgb = col
+        sh.line.fill.background()
+        try:
+            sh.adjustments[0] = 0.42
+        except Exception:
+            pass
+        _strip_shadow(sh)
+
+
 def _header(slide, title: str, subtitle: str, badge: str = ""):
-    _rect(slide, 0.42, 0.30, 0.06, 0.56, fill=SKY, rounded=True)
-    _text(slide, 0.58, 0.25, 9.6, 0.48, title, size=22, bold=True, color=NAVY)
-    _rect(slide, 0.58, 0.74, 1.05, 0.07, fill=TEAL, rounded=True)
+    # Top-left signature double // mark + thin vertical divider
+    _add_slash_mark(slide, 0.42, 0.30, w=0.20, h=0.38, gap=0.07)
+    _rect(slide, 1.00, 0.28, 0.015, 0.44, fill=RGBColor(0xCB, 0xD5, 0xE1))
+    _text(slide, 1.12, 0.20, 9.2, 0.46, title, size=21, bold=True, color=NAVY)
+    _rect(slide, 1.12, 0.68, 1.08, 0.07, fill=TEAL, rounded=True)
     if subtitle:
-        _text(slide, 1.75, 0.67, 8.6, 0.28, subtitle, size=10.5, color=MUTED)
-    if badge:
-        _rect(slide, 10.65, 0.32, 2.25, 0.38, fill=ICE_BLUE, line=ICE_BLUE_HDR, line_pt=1, rounded=True)
-        _text(slide, 10.65, 0.32, 2.25, 0.38, badge, size=9.5, bold=True, color=SKY, align=PP_ALIGN.CENTER)
+        _text(slide, 2.30, 0.61, 8.2, 0.26, subtitle, size=10, color=MUTED)
+    # Top-right faint slanted ribbon accent matching Audit V2
+    _add_slash_mark(
+        slide, 11.90, 0.14, w=0.42, h=0.68,
+        c1=RGBColor(0xD5, 0xEC, 0xFC), c2=RGBColor(0xBE, 0xEC, 0xDF), gap=0.08
+    )
 
 
 def _footer(slide, page_no: int, total_pages: int):
-    _rect(slide, 0.45, 7.03, 12.43, 0.015, fill=LINE_GRAY)
-    _text(slide, 0.45, 7.08, 6.0, 0.28, "MLPR  •  MONTHLY REPORT", size=8.5, bold=True, color=MUTED)
-    _text(slide, 11.4, 7.08, 1.48, 0.28, f"{page_no:02d}  /  {total_pages:02d}", size=8.5, bold=True, color=NAVY, align=PP_ALIGN.RIGHT)
+    _rect(slide, 0.42, 7.04, 12.49, 0.012, fill=RGBColor(0xE2, 0xE8, 0xF0))
+    _text(slide, 0.42, 7.09, 6.0, 0.26, "MLPR  /  MONTHLY REPORT", size=8.0, bold=True, color=MUTED)
+    _text(slide, 11.4, 7.09, 1.51, 0.26, f"{page_no:02d}  /  {total_pages:02d}", size=8.2, bold=True, color=NAVY, align=PP_ALIGN.RIGHT)
 
 
 def _add_table(slide, x, y, w, h, headers: List[str], rows: List[List[Any]], col_widths: Optional[List[float]] = None, font_size=9.5, hdr_fill=ICE_BLUE_HDR):
@@ -331,7 +371,7 @@ def _make_daily_bar_chart(daily: List[Dict[str, Any]], target_pct: float) -> io.
     ax.set_xlim(0.25, len(days) + 0.75)
     for day, acc in zip(days, accs):
         if acc >= target_pct:
-            _grad_bar(ax, day, min_y, 0.62, acc - min_y, "#0D9488", "#5EEAD4", zorder=3)
+            _grad_bar(ax, day, min_y, 0.62, acc - min_y, "#3B95D6", "#BAE6FD", zorder=3)
         else:
             _grad_bar(ax, day, min_y, 0.62, acc - min_y, "#C2410C", "#FB923C", zorder=3)
     ax.axhline(target_pct, color=HEX_TEAL_DARK, linestyle="--", linewidth=1.35, zorder=4)
@@ -436,14 +476,24 @@ def _make_cost_trend_chart(labels: List[str], values: List[float], avg_prev: flo
     return _img_buf(fig, dpi=220)
 
 
+_V2_RIBBON_CACHE: Optional[bytes] = None
+
+
+def _get_ribbon_bytes() -> bytes:
+    global _V2_RIBBON_CACHE
+    if _V2_RIBBON_CACHE is None:
+        _V2_RIBBON_CACHE = _make_v2_ribbon_bg().getvalue()
+    return _V2_RIBBON_CACHE
+
+
 def _add_divider(prs: Presentation, num: str, title: str, subtitle: str):
     s = _new_blank(prs)
-    _text(s, 0.75, 2.75, 6.0, 1.0, title, size=36, bold=True, color=NAVY)
-    _rect(s, 0.75, 3.72, 1.65, 0.10, fill=TEAL, rounded=True)
-    _text(s, 0.75, 3.98, 5.8, 0.65, subtitle, size=14, color=MUTED)
-    _rect(s, 6.7, 0.55, 5.95, 6.1, fill=ICE_BLUE, line=ICE_BLUE_HDR, line_pt=1, rounded=True)
-    _rect(s, 8.05, 2.25, 3.25, 2.7, fill=WHITE, line=LINE_GRAY, line_pt=1, rounded=True)
-    _text(s, 8.05, 2.25, 3.25, 2.7, num, size=82, bold=True, color=SKY, align=PP_ALIGN.CENTER)
+    s.shapes.add_picture(io.BytesIO(_get_ribbon_bytes()), Inches(5.30), Inches(0.28), width=Inches(7.70))
+    _text(s, 0.72, 2.65, 5.6, 1.0, title, size=34, bold=True, color=NAVY)
+    _rect(s, 0.72, 3.68, 1.55, 0.10, fill=TEAL, rounded=True)
+    _text(s, 0.72, 3.96, 5.4, 0.65, subtitle, size=13, color=MUTED)
+    _rect(s, 7.65, 2.35, 3.40, 2.65, fill=WHITE, line=None, rounded=True)
+    _text(s, 7.65, 2.35, 3.40, 2.65, num, size=82, bold=True, color=RGBColor(0x52, 0xA8, 0xE6), align=PP_ALIGN.CENTER)
     return s
 
 
@@ -453,6 +503,7 @@ def build_mlpr_pptx(
     t7_target: float = 99.5,
     r_target: float = 85.0,
     avg2568: Tuple[float, float, float] = (420000.0, 285000.0, 150000.0),
+    min_temp_days: int = 0,
 ) -> bytes:
     """Build complete MLPR Monthly Report PowerPoint deck from loaded workbook data."""
     prs = Presentation()
@@ -468,18 +519,17 @@ def build_mlpr_pptx(
         if idx_m > 0:
             prev_ym = months_all[idx_m - 1]
 
-    # ── 1. Cover Slide
+    # ── 1. Cover Slide (Audit Soft Corporate V2)
     s_cov = _new_blank(prs)
-    _text(s_cov, 0.80, 0.65, 5.0, 0.4, "Monthly Report", size=16, bold=True, color=NAVY)
-    _text(s_cov, 0.80, 2.00, 5.6, 1.3, "MLPR", size=68, bold=True, color=NAVY)
-    _rect(s_cov, 0.80, 3.30, 1.45, 0.11, fill=TEAL, rounded=True)
-    _text(s_cov, 0.80, 4.10, 5.0, 0.55, sel_label, size=24, bold=True, color=TEAL_DARK)
-    _rect(s_cov, 0.80, 4.88, 5.0, 0.025, fill=LINE_GRAY)
-    _text(s_cov, 0.80, 5.08, 5.5, 0.35, "M-Flow Operations  •  T+7 / R1–R10", size=13, bold=True, color=NAVY)
-    _text(s_cov, 0.80, 5.45, 5.5, 0.35, "ทีมหลัก  •  Temp  •  ทีม QC", size=12, color=MUTED)
-    _rect(s_cov, 6.70, 0.55, 6.00, 6.10, fill=ICE_BLUE, line=ICE_BLUE_HDR, line_pt=1, rounded=True)
-    hero_bytes = _make_hero_illustration().getvalue()
-    s_cov.shapes.add_picture(io.BytesIO(hero_bytes), Inches(6.95), Inches(0.80), width=Inches(5.50))
+    s_cov.shapes.add_picture(io.BytesIO(_get_ribbon_bytes()), Inches(5.40), Inches(0.28), width=Inches(7.60))
+    _add_slash_mark(s_cov, 0.68, 0.58, w=0.30, h=0.52, gap=0.10)
+    _text(s_cov, 1.50, 0.63, 4.0, 0.42, "Monthly Report", size=16, bold=True, color=NAVY)
+    _text(s_cov, 0.68, 1.95, 5.5, 1.35, "MLPR", size=72, bold=True, color=NAVY)
+    _rect(s_cov, 0.68, 3.30, 1.25, 0.10, fill=TEAL, rounded=True)
+    _text(s_cov, 0.68, 4.08, 5.0, 0.55, sel_label, size=24, bold=True, color=TEAL_DARK)
+    _rect(s_cov, 0.68, 4.86, 4.90, 0.015, fill=LINE_GRAY)
+    _text(s_cov, 0.68, 5.08, 5.5, 0.35, "M-Flow Operations  •  T+7 / R1–R10", size=12.5, bold=True, color=NAVY)
+    _text(s_cov, 0.68, 5.45, 5.5, 0.35, "ทีมหลัก  •  Temp  •  ทีม QC", size=11.5, color=MUTED)
 
     # ── 2. Agenda Slide
     s_ag = _new_blank(prs)
@@ -687,23 +737,45 @@ def build_mlpr_pptx(
                 _text(sd_t, dx + 2.40, ly, 0.95, 0.26, m["nick"], size=9, color=NAVY)
                 _text(sd_t, dx + 3.32, ly, 0.56, 0.26, f"{pct:.0f}%", size=9, bold=True, color=MUTED, align=PP_ALIGN.RIGHT)
 
-    # ── Helper: Temp Weighted Score (% รวม = 10% วันทำงาน + 25% Approve + 65% QC)
-    def _enrich_temp(items: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    # ── Helper: Temp Weighted Score (exact match to index.html buildTempTeamStats)
+    def _enrich_temp(items: List[Dict[str, Any]], ym: str, target: float = 4000.0) -> List[Dict[str, Any]]:
+        try:
+            yy, mm = [int(p) for p in ym.split("-")[:2]]
+            days_in_month = calendar.monthrange(yy, mm)[1]
+        except Exception:
+            days_in_month = 30
+        total_team_qc_avg = 0.0
+        for x in items:
+            wd = float(x.get("work_days", 0) or 0)
+            qc_e = float(x.get("qc_err", 0) or 0)
+            if wd > 0:
+                total_team_qc_avg += qc_e / wd
         out = []
         for x in items:
             wd = float(x.get("work_days", 0) or 0)
-            avg_d = float(x.get("approve_per_day", 0) or 0)
+            tot_app = float(x.get("total_approve", 0) or 0)
             qc_e = float(x.get("qc_err", 0) or 0)
-            s_days = (wd / 30.0) * 10.0
-            s_app = (avg_d / 4000.0) * 25.0
-            s_qc = max(0.0, 65.0 - (qc_e / wd) * 16.71) if wd > 0 else 0.0
+            avg_d = (tot_app / wd) if wd > 0 else 0.0
+            avg_qc = (qc_e / wd) if wd > 0 else 0.0
+            s_days = (wd / days_in_month) * 10.0
+            s_app = (avg_d / target) * 25.0 if target > 0 else 0.0
+            s_qc = max(0.0, (1.0 - (avg_qc / total_team_qc_avg if total_team_qc_avg > 0 else 0.0)) * 65.0) if wd > 0 else 0.0
             s_tot = s_days + s_app + s_qc
             nx = dict(x)
+            nx["approve_per_day"] = avg_d
+            nx["avg_qc"] = avg_qc
             nx["score_days"] = s_days
             nx["score_approve"] = s_app
             nx["score_qc"] = s_qc
             nx["score_total"] = s_tot
             out.append(nx)
+        out.sort(key=lambda r: (
+            -r["score_total"],
+            r["avg_qc"],
+            -r["approve_per_day"],
+            -float(r.get("work_days", 0) or 0),
+            str(r.get("user_code") or r.get("full_name") or ""),
+        ))
         return out
 
     def _person_key(it: Dict[str, Any]) -> str:
@@ -713,8 +785,8 @@ def build_mlpr_pptx(
         ordered = sorted(items, key=key_fn, reverse=True)
         return {_person_key(it): idx + 1 for idx, it in enumerate(ordered)}
 
-    temp_sel = _enrich_temp(data["temp_by_month"].get(selected_ym, []))
-    temp_prev = _enrich_temp(data["temp_by_month"].get(prev_ym, [])) if prev_ym else []
+    temp_sel = _enrich_temp(data["temp_by_month"].get(selected_ym, []), selected_ym)
+    temp_prev = _enrich_temp(data["temp_by_month"].get(prev_ym, []), prev_ym) if prev_ym else []
     perm_prev = [p for p in data["perm_by_month"].get(prev_ym, []) if p["team"] in PERM_TEAMS] if prev_ym else []
 
     # ── SECTION 03: Temp Team (10 columns matching MLPR_Sample_Presentation.pptx)
@@ -834,10 +906,13 @@ def build_mlpr_pptx(
             _text(sr, 11.50, ry, 1.12, row_h, d_txt, size=9.2, bold=True, color=d_fg, align=PP_ALIGN.CENTER)
 
     prev_lbl_txt = f"เทียบกับ {ym_to_thai_label(prev_ym, short=True)}" if prev_ym else "ไม่มีข้อมูลเดือนก่อนหน้า"
+    temp_sel_elig = [x for x in temp_sel if x["work_days"] > 0 and x["total_approve"] > 0 and x["work_days"] >= min_temp_days]
+    temp_prev_elig = [x for x in temp_prev if x["work_days"] > 0 and x["total_approve"] > 0 and x["work_days"] >= min_temp_days]
+    _min_note = f"กรองขั้นต่ำ {min_temp_days} วัน  •  " if min_temp_days > 0 else ""
     _add_rank_slide(
         "Top Performance (ทีม Temp)",
-        f"จัดอันดับตามคะแนนรวม % (10% วัน + 25% Approve + 65% QC)  •  {prev_lbl_txt}",
-        temp_sel, temp_prev,
+        f"{_min_note}คะแนนรวม % (10% วัน + 25% Approve + 65% QC สัดส่วนทีม)  •  {prev_lbl_txt}",
+        temp_sel_elig, temp_prev_elig,
         lambda x: x["score_total"],
         lambda x: f"{x['score_total']:.2f}%  •  {x['approve_per_day']:,.0f}/วัน",
         lambda x: f"{x['work_days']:,.0f} วัน",
@@ -977,13 +1052,15 @@ def build_mlpr_pptx(
         _text(s_qc, 8.95, qy, 2.2, 0.28, q["nick"], size=10, color=NAVY)
         _text(s_qc, 11.45, qy, 1.05, 0.28, f"{pct:.1f}%", size=10.5, bold=True, color=NAVY, align=PP_ALIGN.RIGHT)
 
-    # ── Closing Slide
+    # ── Closing Slide (Audit Soft Corporate V2)
     s_end = _new_blank(prs)
-    _text(s_end, 0.85, 2.55, 5.5, 1.0, "ขอบคุณ / Thank You", size=34, bold=True, color=NAVY)
-    _rect(s_end, 0.85, 3.60, 1.65, 0.10, fill=TEAL, rounded=True)
-    _text(s_end, 0.85, 3.92, 5.5, 0.55, f"รายงานประจำเดือน MLPR • {sel_label}", size=16, color=TEAL_DARK)
-    _rect(s_end, 6.70, 0.55, 6.00, 6.10, fill=ICE_BLUE, line=ICE_BLUE_HDR, line_pt=1, rounded=True)
-    s_end.shapes.add_picture(io.BytesIO(hero_bytes), Inches(6.95), Inches(0.80), width=Inches(5.50))
+    s_end.shapes.add_picture(io.BytesIO(_get_ribbon_bytes()), Inches(5.40), Inches(0.28), width=Inches(7.60))
+    _add_slash_mark(s_end, 0.68, 0.58, w=0.30, h=0.52, gap=0.10)
+    _text(s_end, 1.50, 0.63, 4.0, 0.42, "Monthly Report", size=16, bold=True, color=NAVY)
+    _text(s_end, 0.68, 2.25, 5.5, 1.1, "THANK", size=60, bold=True, color=NAVY)
+    _text(s_end, 0.68, 3.12, 5.5, 1.1, "YOU", size=60, bold=True, color=TEAL_DARK)
+    _rect(s_end, 0.68, 4.25, 1.45, 0.10, fill=TEAL, rounded=True)
+    _text(s_end, 0.68, 4.55, 5.2, 0.45, f"รายงานประจำเดือน MLPR • {sel_label}", size=14, color=MUTED)
 
     # Stamp page numbers cleanly (skip left line/label on dark teal sidebar cost slide)
     total_slides = len(prs.slides)
