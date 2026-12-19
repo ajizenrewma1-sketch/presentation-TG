@@ -135,10 +135,10 @@ def _parse_t7_month_sheet(ws) -> Dict[str, Dict[str, Any]]:
             tot_err += err
             tot_allow += allow
             tot_qc += qc
-            acc = 100.0 if qc == 0 else ((qc - err) / qc) * 100.0
+            acc = 100.0 if qc == 0 else (max(0.0, qc - err - allow) / qc) * 100.0
             daily.append({"day": d, "err": err, "allow": allow, "qc": qc, "acc": acc})
 
-        overall_acc = 100.0 if tot_qc == 0 else ((tot_qc - tot_err) / tot_qc) * 100.0
+        overall_acc = 100.0 if tot_qc == 0 else (max(0.0, tot_qc - tot_err - tot_allow) / tot_qc) * 100.0
         valid_days = [x for x in daily if x["qc"] > 0]
         if valid_days:
             min_val = min(x["acc"] for x in valid_days)

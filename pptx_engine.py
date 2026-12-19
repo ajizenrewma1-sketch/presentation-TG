@@ -361,24 +361,74 @@ def _make_hero_illustration() -> io.BytesIO:
 def _make_daily_bar_chart(daily: List[Dict[str, Any]], target_pct: float) -> io.BytesIO:
     days = [d["day"] for d in daily]
     accs = [d["acc"] for d in daily]
-    min_y = max(0.0, min(min(accs) - 2.0, target_pct - 2.0))
-    if target_pct >= 99.0:
-        min_y = max(min(min(accs) - 1.0, 96.5), 0.0)
-    max_y = min(100.5, max(max(accs) + 0.5, 100.2))
+    lo_val = min(accs)
+    hi_val = max(accs)
+    span = max(hi_val - lo_val, 0.5)
+    min_y = max(0.0, min(lo_val - max(span * 0.28, 0.8), target_pct - 1.5))
+    if target_pct >= 99.0 and lo_val >= 96.0:
+        min_y = max(min(lo_val - 0.5, 98.5), 0.0)
+    max_y = min(103.0, max(hi_val + max(span * 0.24, 0.45), target_pct + 0.6))
+    if max_y > 100.0 and lo_val >= 90.0:
+        max_y = 100.0 + max((100.0 - min_y) * 0.16, 0.45)
 
-    fig, ax = plt.subplots(figsize=(7.2, 2.35))
+    fig, ax = plt.subplots(figsize=(7.2, 2.38))
     ax.set_ylim(min_y, max_y)
-    ax.set_xlim(0.25, len(days) + 0.75)
+    ax.set_xlim(0.2, len(days) + 0.8)
+
+    # Gradient bars (soft corporate sky-blue / coral below target)
     for day, acc in zip(days, accs):
         if acc >= target_pct:
-            _grad_bar(ax, day, min_y, 0.62, acc - min_y, "#3B95D6", "#BAE6FD", zorder=3)
+            _grad_bar(ax, day, min_y, 0.58, max(acc - min_y, 0.01), "#3B95D6", "#CFEAFB", zorder=2)
         else:
-            _grad_bar(ax, day, min_y, 0.62, acc - min_y, "#C2410C", "#FB923C", zorder=3)
-    ax.axhline(target_pct, color=HEX_TEAL_DARK, linestyle="--", linewidth=1.35, zorder=4)
+            _grad_bar(ax, day, min_y, 0.58, max(acc - min_y, 0.01), "#E11D48", "#FDA4AF", zorder=2)
+
+    # Target dashed line
+    ax.axhline(target_pct, color=HEX_TEAL_DARK, linestyle="--", linewidth=1.25, zorder=3)
+    ax.text(len(days) + 0.72, target_pct, f"{target_pct:.1f}%", fontsize=6.0, fontweight="bold",
+            color=HEX_TEAL_DARK, va="bottom", ha="right", zorder=6)
+
+    # Accuracy % trend line overlay
+    ax.plot(days, accs, color="#0F2942", linewidth=1.65, zorder=4, solid_capstyle="round")
+    valid_min = min(accs)
+    valid_max = max(accs)
+    for i, (day, acc) in enumerate(zip(days, accs)):
+        is_min = (acc == valid_min and valid_min != valid_max)
+        is_max = (acc == valid_max and valid_min != valid_max)
+        dot_c = "#E11D48" if is_min else ("#0D9488" if is_max else ("#0F2942" if acc >= target_pct else "#E11D48"))
+        ms = 5.6 if (is_min or is_max) else 3.4
+        ax.plot(day, acc, marker="o", markersize=ms, markerfacecolor=dot_c,
+                markeredgecolor="#FFFFFF", markeredgewidth=0.9, zorder=5)
+
+    # Clean % labels along the line (every day if <=16, else highlight min/max + odd/last days to avoid overlap)
+    show_all = len(days) <= 16
+    for i, (day, acc) in enumerate(zip(days, accs)):
+        is_min = (acc == valid_min and valid_min != valid_max)
+        is_max = (acc == valid_max and valid_min != valid_max)
+        if show_all or is_min or is_max or (day == 1) or (day == len(days)) or (i % 2 == 0):
+            txt = f"{acc:.2f}%" if (target_pct >= 99.0 or is_min or is_max) else f"{acc:.0f}%"
+            if is_min or is_max:
+                fg = "#FFFFFF"
+                bg = "#E11D48" if is_min else "#0D9488"
+                ax.annotate(
+                    txt, (day, acc),
+                    textcoords="offset points", xytext=(0, 8 if is_max else -12),
+                    ha="center", va="center", fontsize=6.0, fontweight="bold", color=fg,
+                    bbox=dict(boxstyle="round,pad=0.22", facecolor=bg, edgecolor="none"),
+                    zorder=7,
+                )
+            else:
+                dy_pt = 7 if (i % 4 == 0) else 13
+                ax.annotate(
+                    txt, (day, acc),
+                    textcoords="offset points", xytext=(0, dy_pt),
+                    ha="center", va="bottom", fontsize=5.3, fontweight="bold",
+                    color="#0F2942", zorder=6,
+                )
+
     ax.set_xticks([d for d in days if d == 1 or d % 2 == 1 or d == len(days)])
-    ax.tick_params(axis="both", labelsize=7.5, colors=HEX_MUTED)
-    ax.yaxis.set_major_formatter(lambda v, _: f"{v:.1f}%")
-    ax.grid(axis="y", color="#CBD5E1", linewidth=0.55, zorder=0)
+    ax.tick_params(axis="both", labelsize=7.2, colors=HEX_MUTED)
+    ax.yaxis.set_major_formatter(lambda v, _: f"{v:.1f}%" if v <= 100.0 else "")
+    ax.grid(axis="y", color="#CBD5E1", linewidth=0.5, zorder=0)
     for sp in ("top", "right", "left"):
         ax.spines[sp].set_visible(False)
     ax.spines["bottom"].set_color("#CBD5E1")
