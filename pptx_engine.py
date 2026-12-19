@@ -97,6 +97,17 @@ def _rect(slide, x, y, w, h, fill=WHITE, line=None, line_pt=0.75, rounded=False)
     else:
         sh.line.color.rgb = line
         sh.line.width = Pt(line_pt)
+    # Disable PowerPoint default theme drop shadow for crisp flat cards
+    try:
+        sh.shadow.inherit = False
+        spPr = sh._element.spPr
+        from pptx.oxml import parse_xml
+        for tag in ("effectLst", "effectDag"):
+            for el in spPr.findall(f"{{http://schemas.openxmlformats.org/drawingml/2006/main}}{tag}"):
+                spPr.remove(el)
+        spPr.append(parse_xml('<a:effectLst xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"/>'))
+    except Exception:
+        pass
     return sh
 
 
@@ -176,12 +187,123 @@ def _add_table(slide, x, y, w, h, headers: List[str], rows: List[List[Any]], col
     return tbl_shape
 
 
-def _img_buf(fig) -> io.BytesIO:
+def _smooth_xy(x_pts, y_pts, n=120):
+    """Pure-NumPy smooth Catmull-Rom spline (zero scipy dependency)."""
+    x = np.asarray(x_pts, dtype=float)
+    y = np.asarray(y_pts, dtype=float)
+    if len(x) < 3:
+        return x, y
+    xs, ys = [], []
+    # Pad endpoints
+    xp = np.concatenate(([2 * x[0] - x[1]], x, [2 * x[-1] - x[-2]]))
+    yp = np.concatenate(([2 * y[0] - y[1]], y, [2 * y[-1] - y[-2]]))
+    per = max(8, n // (len(x) - 1))
+    for i in range(1, len(xp) - 2):
+        t = np.linspace(0, 1, per, endpoint=(i == len(xp) - 3))
+        t2, t3 = t * t, t * t * t
+        px = 0.5 * ((2 * xp[i]) + (-xp[i - 1] + xp[i + 1]) * t + (2 * xp[i - 1] - 5 * xp[i] + 4 * xp[i + 1] - xp[i + 2]) * t2 + (-xp[i - 1] + 3 * xp[i] - 3 * xp[i + 1] + xp[i + 2]) * t3)
+        py = 0.5 * ((2 * yp[i]) + (-yp[i - 1] + yp[i + 1]) * t + (2 * yp[i - 1] - 5 * yp[i] + 4 * yp[i + 1] - yp[i + 2]) * t2 + (-yp[i - 1] + 3 * yp[i] - 3 * yp[i + 1] + yp[i + 2]) * t3)
+        xs.append(px)
+        ys.append(py)
+    return np.concatenate(xs), np.concatenate(ys)
+
+
+def _img_buf(fig, dpi=220) -> io.BytesIO:
     buf = io.BytesIO()
-    fig.savefig(buf, format="png", dpi=180, bbox_inches="tight", facecolor="none", transparent=True)
+    fig.savefig(buf, format="png", dpi=dpi, bbox_inches="tight", facecolor="none", transparent=True, pad_inches=0.04)
     plt.close(fig)
     buf.seek(0)
     return buf
+
+
+def _grad_bar(ax, x, bottom, width, height, c_bottom: str, c_top: str, zorder=3):
+    """Draw a smooth vertical gradient bar matching MLPR_Sample_Presentation.pptx."""
+    from matplotlib.colors import LinearSegmentedColormap
+    if height <= 0:
+        return
+    grad = np.linspace(0, 1, 128).reshape(-1, 1)
+    cmap = LinearSegmentedColormap.from_list("gb", [c_bottom, c_top])
+    ax.imshow(
+        grad,
+        extent=[x - width / 2, x + width / 2, bottom, bottom + height],
+        origin="lower",
+        aspect="auto",
+        cmap=cmap,
+        zorder=zorder,
+        interpolation="bilinear",
+    )
+
+
+def _make_hero_illustration() -> io.BytesIO:
+    """Create the right-side floating dashboard illustration matching Cover/Closing of the sample deck."""
+    from matplotlib.patches import Circle, FancyBboxPatch, Wedge
+    from matplotlib.colors import LinearSegmentedColormap
+
+    fig, ax = plt.subplots(figsize=(5.6, 5.6))
+    ax.set_xlim(0, 10)
+    ax.set_ylim(0, 10)
+    ax.axis("off")
+
+    # Background pastel circles
+    ax.add_patch(Circle((7.5, 7.2), 2.35, facecolor="#D6EFFB", edgecolor="none", zorder=1))
+    ax.add_patch(Circle((2.4, 2.3), 1.95, facecolor="#D4F4EC", edgecolor="none", zorder=1))
+    ax.add_patch(Circle((7.8, 2.5), 1.15, facecolor="#E0F2FE", edgecolor="none", zorder=1))
+
+    # Subtle 4x4 dot grid
+    for gx in np.linspace(1.15, 3.05, 4):
+        for gy in np.linspace(6.7, 8.5, 4):
+            ax.add_patch(Circle((gx, gy), 0.08, facecolor="#93C5FD", alpha=0.65, edgecolor="none", zorder=2))
+
+    # Main floating dashboard card
+    ax.add_patch(FancyBboxPatch((1.35, 2.85), 7.2, 4.4, boxstyle="round,pad=0.12,rounding_size=0.4",
+                                facecolor="#FFFFFF", edgecolor="#E2E8F0", linewidth=1.2, zorder=3))
+    # Header bars inside card
+    ax.add_patch(FancyBboxPatch((1.9, 6.45), 1.95, 0.24, boxstyle="round,pad=0.02,rounding_size=0.1",
+                                facecolor="#1E3A5F", edgecolor="none", zorder=4))
+    ax.add_patch(FancyBboxPatch((1.9, 6.02), 1.35, 0.16, boxstyle="round,pad=0.02,rounding_size=0.08",
+                                facecolor="#CBD5E1", edgecolor="none", zorder=4))
+    ax.add_patch(FancyBboxPatch((6.65, 6.22), 1.35, 0.44, boxstyle="round,pad=0.02,rounding_size=0.18",
+                                facecolor="#D1FAE5", edgecolor="none", zorder=4))
+
+    # Subtle gridlines inside card
+    for gy in (3.45, 4.15, 4.85, 5.55):
+        ax.plot([1.85, 8.05], [gy, gy], color="#F1F5F9", linewidth=1.0, zorder=3.5)
+
+    # 7 vertical gradient bars alternating blue & teal
+    bx = np.linspace(2.25, 7.65, 7)
+    bh = [1.4, 2.0, 1.75, 2.45, 2.15, 2.75, 2.6]
+    pal = [
+        ("#1D4ED8", "#93C5FD"),
+        ("#0F766E", "#5EEAD4"),
+        ("#2563EB", "#93C5FD"),
+        ("#0D9488", "#5EEAD4"),
+        ("#1D4ED8", "#7DD3FC"),
+        ("#0F766E", "#6EE7B7"),
+        ("#1E40AF", "#93C5FD"),
+    ]
+    for xi, hi, (cb, ct) in zip(bx, bh, pal):
+        _grad_bar(ax, xi, 3.40, 0.50, hi, cb, ct, zorder=4)
+
+    # Smooth teal trend curve with white-centered nodes
+    nx = np.array([2.25, 4.95, 7.65])
+    ny = np.array([4.65, 5.55, 4.95])
+    xs, ys = _smooth_xy(nx, ny, n=120)
+    ax.plot(xs, ys, color="#0D9488", linewidth=2.2, zorder=5)
+    ax.scatter(nx, ny, s=55, facecolor="white", edgecolor="#0D9488", linewidth=2.0, zorder=6)
+
+    # Floating bottom-right mini donut card
+    ax.add_patch(FancyBboxPatch((6.1, 1.35), 2.75, 1.75, boxstyle="round,pad=0.06,rounding_size=0.28",
+                                facecolor="#FFFFFF", edgecolor="#CBD5E1", linewidth=1.0, zorder=7))
+    cx, cy, r_out, r_in = 6.95, 2.22, 0.58, 0.34
+    segs = [(90, 210, "#14B8A6"), (210, 310, "#3B82F6"), (310, 390, "#60A5FA"), (390, 450, "#F2A68D")]
+    for a1, a2, col in segs:
+        ax.add_patch(Wedge((cx, cy), r_out, a1, a2, width=r_out - r_in, facecolor=col, edgecolor="white", linewidth=1.0, zorder=8))
+    ax.add_patch(FancyBboxPatch((7.72, 2.30), 0.85, 0.16, boxstyle="round,pad=0.01,rounding_size=0.07",
+                                facecolor="#1E3A5F", edgecolor="none", zorder=8))
+    ax.add_patch(FancyBboxPatch((7.72, 1.98), 0.62, 0.13, boxstyle="round,pad=0.01,rounding_size=0.06",
+                                facecolor="#CBD5E1", edgecolor="none", zorder=8))
+
+    return _img_buf(fig, dpi=220)
 
 
 def _make_daily_bar_chart(daily: List[Dict[str, Any]], target_pct: float) -> io.BytesIO:
@@ -193,19 +315,22 @@ def _make_daily_bar_chart(daily: List[Dict[str, Any]], target_pct: float) -> io.
     max_y = min(100.5, max(max(accs) + 0.5, 100.2))
 
     fig, ax = plt.subplots(figsize=(7.2, 2.35))
-    colors = [HEX_TEAL if a >= target_pct else HEX_CORAL for a in accs]
-    ax.bar(days, accs, color=colors, width=0.68, alpha=0.92, zorder=3)
-    ax.axhline(target_pct, color=HEX_TEAL_DARK, linestyle="--", linewidth=1.3, zorder=4)
     ax.set_ylim(min_y, max_y)
-    ax.set_xlim(0.3, len(days) + 0.7)
+    ax.set_xlim(0.25, len(days) + 0.75)
+    for day, acc in zip(days, accs):
+        if acc >= target_pct:
+            _grad_bar(ax, day, min_y, 0.62, acc - min_y, "#0D9488", "#5EEAD4", zorder=3)
+        else:
+            _grad_bar(ax, day, min_y, 0.62, acc - min_y, "#C2410C", "#FB923C", zorder=3)
+    ax.axhline(target_pct, color=HEX_TEAL_DARK, linestyle="--", linewidth=1.35, zorder=4)
     ax.set_xticks([d for d in days if d == 1 or d % 2 == 1 or d == len(days)])
     ax.tick_params(axis="both", labelsize=7.5, colors=HEX_MUTED)
     ax.yaxis.set_major_formatter(lambda v, _: f"{v:.1f}%")
-    ax.grid(axis="y", color="#CBD5E1", linewidth=0.5, zorder=0)
+    ax.grid(axis="y", color="#CBD5E1", linewidth=0.55, zorder=0)
     for sp in ("top", "right", "left"):
         ax.spines[sp].set_visible(False)
     ax.spines["bottom"].set_color("#CBD5E1")
-    return _img_buf(fig)
+    return _img_buf(fig, dpi=220)
 
 
 def _make_donut(values: List[float], center_top: str, center_sub: str = "", colors: Optional[List[str]] = None) -> io.BytesIO:
@@ -215,67 +340,88 @@ def _make_donut(values: List[float], center_top: str, center_sub: str = "", colo
         ax.pie([1], colors=["#E2E8F0"], wedgeprops=dict(width=0.30, edgecolor="white"))
     else:
         cs = (colors or DONUT_COLORS)[:len(values)]
-        ax.pie(values, colors=cs, startangle=90, counterclock=False, wedgeprops=dict(width=0.30, edgecolor="white", linewidth=1.5))
+        ax.pie(values, colors=cs, startangle=90, counterclock=False, wedgeprops=dict(width=0.29, edgecolor="white", linewidth=1.8))
     ax.text(0, 0.08 if center_sub else 0.0, center_top, ha="center", va="center", fontsize=14, fontweight="bold", color=HEX_NAVY)
     if center_sub:
         ax.text(0, -0.20, center_sub, ha="center", va="center", fontsize=7.5, color=HEX_MUTED)
     ax.set_aspect("equal")
-    return _img_buf(fig)
+    return _img_buf(fig, dpi=220)
 
 
 def _make_3m_bar(labels: List[str], values: List[float], is_pct: bool = False, target_pct: Optional[float] = None) -> io.BytesIO:
     fig, ax = plt.subplots(figsize=(5.3, 2.8))
     x = np.arange(len(labels))
-    bar_colors = [HEX_SKY] * max(0, len(labels) - 1) + [HEX_TEAL]
-    bars = ax.bar(x, values, color=bar_colors[:len(labels)], width=0.52, zorder=3)
     if is_pct and target_pct is not None:
-        ax.axhline(target_pct, color=HEX_TEAL_DARK, linestyle="--", linewidth=1.3, zorder=4)
         lo = max(0.0, min(min(values) - 1.5, target_pct - 2.0))
-        ax.set_ylim(lo, min(101.0, max(values) + 1.5))
+        hi = min(101.0, max(values) + 1.5)
+        ax.set_ylim(lo, hi)
+        ax.axhline(target_pct, color=HEX_TEAL_DARK, linestyle="--", linewidth=1.35, zorder=4)
         ax.yaxis.set_major_formatter(lambda v, _: f"{v:.1f}%")
     else:
-        ax.set_ylim(0, max(values) * 1.25 if max(values) > 0 else 10)
+        lo = 0.0
+        hi = max(values) * 1.25 if max(values) > 0 else 10
+        ax.set_ylim(lo, hi)
         ax.yaxis.set_major_formatter(lambda v, _: f"{v:,.0f}")
-    for b, v in zip(bars, values):
+    ax.set_xlim(-0.55, max(len(labels) - 0.45, 0.55))
+
+    for i, v in enumerate(values):
+        is_last = (i == len(values) - 1)
+        if is_pct:
+            cb, ct = ("#0D9488", "#99F6E4") if is_last else ("#1D6FB8", "#BAE6FD")
+        else:
+            cb, ct = ("#0D9488", "#5EEAD4") if is_last else ("#2A8C82", "#A7F3D0")
+        _grad_bar(ax, i, lo, 0.50, v - lo, cb, ct, zorder=3)
         txt = f"{v:.2f}%" if is_pct else f"{v:,.0f}"
-        ax.text(b.get_x() + b.get_width() / 2, v, txt, ha="center", va="bottom", fontsize=9, fontweight="bold", color=HEX_NAVY)
+        ax.text(i, v + (hi - lo) * 0.025, txt, ha="center", va="bottom", fontsize=9, fontweight="bold", color=HEX_NAVY)
+
     ax.set_xticks(x)
     ax.set_xticklabels(labels, fontsize=9, color=HEX_NAVY)
     ax.tick_params(axis="y", labelsize=8, colors=HEX_MUTED)
-    ax.grid(axis="y", color="#CBD5E1", linewidth=0.5, zorder=0)
+    ax.grid(axis="y", color="#CBD5E1", linewidth=0.55, zorder=0)
     for sp in ("top", "right", "left"):
         ax.spines[sp].set_visible(False)
     ax.spines["bottom"].set_color("#CBD5E1")
-    return _img_buf(fig)
+    return _img_buf(fig, dpi=220)
 
 
 def _make_cost_trend_chart(labels: List[str], values: List[float], avg_prev: float, line_color: str, bar_color: str) -> io.BytesIO:
-    fig, ax = plt.subplots(figsize=(9.2, 1.85))
+    fig, ax = plt.subplots(figsize=(9.3, 1.72))
     x = np.arange(len(labels) + 1)
     all_labels = ["2568"] + labels
-    # Baseline bar for 2568
-    ax.bar([0], [avg_prev], color=bar_color, alpha=0.55, width=0.48, zorder=3)
-    ax.text(0, avg_prev, f"{avg_prev:,.0f}", ha="center", va="bottom", fontsize=7.5, fontweight="bold", color=HEX_NAVY,
-            bbox=dict(boxstyle="round,pad=0.2", fc="white", ec="#CBD5E1", lw=0.7))
-    # Monthly line + area
+    ymax = max([avg_prev] + values) if (values or avg_prev) else 100
+    ax.set_ylim(0, ymax * 1.32)
+    ax.set_xlim(-0.55, max(len(labels) + 0.55, 1.5))
+
+    # Baseline pastel bar for 2568
+    ax.bar([0], [avg_prev], color=bar_color, alpha=0.70, width=0.48, zorder=3)
+    ax.text(0, avg_prev + ymax * 0.04, f"{avg_prev:,.0f}", ha="center", va="bottom", fontsize=7.5, fontweight="bold", color=HEX_NAVY,
+            bbox=dict(boxstyle="round,pad=0.2", fc="white", ec="#CBD5E1", lw=0.75))
+
+    # Smooth monthly line + gradient area fill
     if values:
-        mx = np.arange(1, len(values) + 1)
-        ax.plot(mx, values, color=line_color, marker="o", markersize=4.5, linewidth=2.0, zorder=4)
-        ax.fill_between(mx, values, color=line_color, alpha=0.14, zorder=2)
-        for xi, yi in zip(mx, values):
-            ax.text(xi, yi, f"{yi:,.0f}", ha="center", va="bottom", fontsize=7, fontweight="bold", color=line_color,
-                    bbox=dict(boxstyle="round,pad=0.16", fc="white", ec=line_color, lw=0.6))
-    ymax = max([avg_prev] + values) if values or avg_prev else 100
-    ax.set_ylim(0, ymax * 1.28)
+        mx = np.arange(1, len(values) + 1, dtype=float)
+        mv = np.array(values, dtype=float)
+        if len(mx) >= 3:
+            xs, ys = _smooth_xy(mx, mv, n=180)
+            ys = np.clip(ys, 0, ymax * 1.25)
+        else:
+            xs, ys = mx, mv
+        ax.plot(xs, ys, color=line_color, linewidth=2.1, zorder=4)
+        ax.fill_between(xs, ys, color=line_color, alpha=0.14, zorder=2)
+        ax.scatter(mx, mv, s=26, color=line_color, edgecolor="white", linewidth=1.0, zorder=5)
+        for xi, yi in zip(mx, mv):
+            ax.text(xi, yi + ymax * 0.05, f"{yi:,.0f}", ha="center", va="bottom", fontsize=6.8, fontweight="bold", color=line_color,
+                    bbox=dict(boxstyle="round,pad=0.16", fc="white", ec=line_color, lw=0.65))
+
     ax.set_xticks(x)
     ax.set_xticklabels(all_labels, fontsize=7.5, color=HEX_NAVY)
-    ax.tick_params(axis="y", labelsize=7, colors=HEX_MUTED)
+    ax.tick_params(axis="y", labelsize=6.8, colors=HEX_MUTED)
     ax.yaxis.set_major_formatter(lambda v, _: f"{v:,.0f}")
-    ax.grid(axis="y", color="#CBD5E1", linewidth=0.5, zorder=0)
+    ax.grid(axis="y", color="#E2E8F0", linewidth=0.55, zorder=0)
     for sp in ("top", "right", "left"):
         ax.spines[sp].set_visible(False)
     ax.spines["bottom"].set_color("#CBD5E1")
-    return _img_buf(fig)
+    return _img_buf(fig, dpi=220)
 
 
 def _add_divider(prs: Presentation, num: str, title: str, subtitle: str):
@@ -319,11 +465,9 @@ def build_mlpr_pptx(
     _rect(s_cov, 0.80, 4.88, 5.0, 0.025, fill=LINE_GRAY)
     _text(s_cov, 0.80, 5.08, 5.5, 0.35, "M-Flow Operations  •  T+7 / R1–R10", size=13, bold=True, color=NAVY)
     _text(s_cov, 0.80, 5.45, 5.5, 0.35, "ทีมหลัก  •  Temp  •  ทีม QC", size=12, color=MUTED)
-    _rect(s_cov, 6.75, 0.55, 5.95, 6.1, fill=ICE_BLUE, line=ICE_BLUE_HDR, line_pt=1, rounded=True)
-    _rect(s_cov, 7.65, 2.15, 4.15, 2.75, fill=WHITE, line=LINE_GRAY, line_pt=1, rounded=True)
-    _text(s_cov, 7.65, 2.55, 4.15, 0.7, "รายงานประจำเดือน", size=18, bold=True, color=NAVY, align=PP_ALIGN.CENTER)
-    _text(s_cov, 7.65, 3.25, 4.15, 0.9, sel_be, size=48, bold=True, color=TEAL, align=PP_ALIGN.CENTER)
-    _text(s_cov, 7.65, 4.18, 4.15, 0.4, "Connected to Google Sheets", size=10, color=MUTED, align=PP_ALIGN.CENTER)
+    _rect(s_cov, 6.70, 0.55, 6.00, 6.10, fill=ICE_BLUE, line=ICE_BLUE_HDR, line_pt=1, rounded=True)
+    hero_bytes = _make_hero_illustration().getvalue()
+    s_cov.shapes.add_picture(io.BytesIO(hero_bytes), Inches(6.95), Inches(0.80), width=Inches(5.50))
 
     # ── 2. Agenda Slide
     s_ag = _new_blank(prs)
@@ -617,13 +761,32 @@ def build_mlpr_pptx(
     cost_monthly = [c for c in data["cost_rows"] if "ยอดยกมา" not in c["label"]]
     c_labels = [c["label"].replace(" 69", "") for c in cost_monthly]
     chart_defs = [
-        ("1. T+7 (Save เงินที่บริษัทต้องชดเชย)", [c["t7"] for c in cost_monthly], avg2568[0], HEX_ROSE, "#FDA4AF", 0.32),
-        ("2. R1-R7 (บริษัทได้ค่าบริหาร Txn เพิ่ม)", [c["r1_r7"] for c in cost_monthly], avg2568[1], HEX_TEAL, "#6EE7B7", 2.62),
-        ("3. Save เงินที่บริษัทถูกปรับ SLA (ร้องเรียนการให้บริการ M-Flow)", [c["sla"] for c in cost_monthly], avg2568[2], HEX_SKY, "#93C5FD", 4.92),
+        ("1. T+7 (Save เงินที่บริษัทต้องชดเชย)", [c["t7"] for c in cost_monthly], avg2568[0], HEX_ROSE, "#FDA4AF", 0.24),
+        ("2. R1-R7 (บริษัทได้ค่าบริหาร Txn เพิ่ม)", [c["r1_r7"] for c in cost_monthly], avg2568[1], HEX_TEAL, "#6EE7B7", 2.48),
+        ("3. Save เงินที่บริษัทถูกปรับ SLA (ร้องเรียนการให้บริการ M-Flow)", [c["sla"] for c in cost_monthly], avg2568[2], HEX_SKY, "#93C5FD", 4.72),
     ]
-    for title_c, vals, avg_v, lc, bc, cy in chart_defs:
-        _text(s_cost, 3.55, cy, 9.4, 0.34, title_c, size=12, bold=True, color=NAVY)
-        s_cost.shapes.add_picture(_make_cost_trend_chart(c_labels, vals, avg_v, lc, bc), Inches(3.52), Inches(cy + 0.32), width=Inches(9.4))
+    legend_meta = [
+        (RGBColor(0xE1, 0x1D, 0x48), RGBColor(0xFD, 0xA4, 0xAF), "Avg. 2568 (T+7 Save)", "(T+7) 2569"),
+        (RGBColor(0x10, 0xB9, 0x81), RGBColor(0x6E, 0xE7, 0xB7), "Avg. 2568 (R1-R7 Txn)", "(R1-R7) 2569"),
+        (RGBColor(0x3B, 0x82, 0xF6), RGBColor(0x93, 0xC5, 0xFD), "Avg. 2568 (SLA Save)", "ค่าปรับ SLA 2569"),
+    ]
+    for idx_c, (title_c, vals, avg_v, lc, bc, cy) in enumerate(chart_defs):
+        dot_rgb, bar_rgb, leg_prev, leg_cur = legend_meta[idx_c]
+        if idx_c > 0:
+            for dx in np.linspace(3.55, 12.65, 36):
+                _rect(s_cost, float(dx), cy - 0.11, 0.14, 0.03, fill=RGBColor(0xCB, 0xD5, 0xE1))
+        # Colored circle bullet + title
+        dot = s_cost.shapes.add_shape(MSO_SHAPE.OVAL, Inches(3.55), Inches(cy + 0.06), Inches(0.18), Inches(0.18))
+        dot.fill.solid(); dot.fill.fore_color.rgb = dot_rgb; dot.line.fill.background()
+        try: dot.shadow.inherit = False
+        except Exception: pass
+        _text(s_cost, 3.80, cy, 5.4, 0.30, title_c, size=11, bold=True, color=NAVY)
+        # Right-side inline legends
+        _rect(s_cost, 9.20, cy + 0.10, 0.22, 0.10, fill=bar_rgb, rounded=True)
+        _text(s_cost, 9.46, cy + 0.02, 1.70, 0.25, leg_prev, size=7.5, color=MUTED)
+        _rect(s_cost, 11.20, cy + 0.12, 0.22, 0.06, fill=dot_rgb, rounded=True)
+        _text(s_cost, 11.46, cy + 0.02, 1.45, 0.25, leg_cur, size=7.5, color=MUTED)
+        s_cost.shapes.add_picture(_make_cost_trend_chart(c_labels, vals, avg_v, lc, bc), Inches(3.52), Inches(cy + 0.30), width=Inches(9.35), height=Inches(1.76))
 
     # 5b. Team QC Performance & Donut
     qc_sel = [q for q in data["qc_by_month"].get(selected_ym, []) if q["status"] in ("ทีม QC", "")]
@@ -668,15 +831,16 @@ def build_mlpr_pptx(
     _text(s_end, 0.85, 2.55, 5.5, 1.0, "ขอบคุณ / Thank You", size=34, bold=True, color=NAVY)
     _rect(s_end, 0.85, 3.60, 1.65, 0.10, fill=TEAL, rounded=True)
     _text(s_end, 0.85, 3.92, 5.5, 0.55, f"รายงานประจำเดือน MLPR • {sel_label}", size=16, color=TEAL_DARK)
-    _rect(s_end, 6.75, 0.55, 5.95, 6.1, fill=ICE_BLUE, line=ICE_BLUE_HDR, line_pt=1, rounded=True)
-    _rect(s_end, 7.65, 2.35, 4.15, 2.35, fill=WHITE, line=LINE_GRAY, line_pt=1, rounded=True)
-    _text(s_end, 7.65, 2.95, 4.15, 0.7, "MLPR Operations", size=24, bold=True, color=NAVY, align=PP_ALIGN.CENTER)
-    _text(s_end, 7.65, 3.68, 4.15, 0.45, sel_be, size=20, bold=True, color=TEAL, align=PP_ALIGN.CENTER)
+    _rect(s_end, 6.70, 0.55, 6.00, 6.10, fill=ICE_BLUE, line=ICE_BLUE_HDR, line_pt=1, rounded=True)
+    s_end.shapes.add_picture(io.BytesIO(hero_bytes), Inches(6.95), Inches(0.80), width=Inches(5.50))
 
-    # Stamp page numbers across all slides except cover? Keep uniform X / N like sample
+    # Stamp page numbers cleanly (skip left line/label on dark teal sidebar cost slide)
     total_slides = len(prs.slides)
     for idx_s, sl in enumerate(prs.slides, start=1):
-        _footer(sl, idx_s, total_slides)
+        if sl is s_cost:
+            _text(sl, 11.4, 7.08, 1.48, 0.28, f"{idx_s:02d}  /  {total_slides:02d}", size=8.5, bold=True, color=MUTED, align=PP_ALIGN.RIGHT)
+        else:
+            _footer(sl, idx_s, total_slides)
 
     out_buf = io.BytesIO()
     prs.save(out_buf)
